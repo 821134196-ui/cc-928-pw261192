@@ -1,0 +1,11 @@
+{
+  "name": "maintenance-replay-drill",
+  "version": "1.0.0",
+  "private": true,
+  "type": "commonjs",
+  "description": "维护结束后挂起操作的核对、受控补放与全量放行对照演练器",
+  "scripts": {
+    "test": "node --test tests/*.test.js",
+    "start": "python3 -m http.server 4173"
+  }
+}

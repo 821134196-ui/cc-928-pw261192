@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>维护后补放演练器 · 截止时间 / 可取消性 / 后端负载</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232a78d6'/%3E%3Cpath d='M6 17h5l2-7 4 12 2-5h7' fill='none' stroke='white' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
+  <meta name="description" content="维护结束后挂起操作的核对、受控补放、延后拒绝演练，并对照立即全量放行的后端积压与业务收益。" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div>
+        <p class="eyebrow"><span class="live-dot" aria-hidden="true"></span>确定性演练环境 · Mock 后端账本</p>
+        <h1>维护后挂起操作补放演练器</h1>
+        <p class="subtitle">
+          先核对“维护前已执行、未确认”的操作，再按业务截止时间、可取消性和实时负载决定立即放行、延后或拒绝；
+          同批数据并行模拟“立即全量放行”，对照后端积压、过载牺牲和业务收益。
+        </p>
+      </div>
+      <div class="header-actions">
+        <button class="btn" id="themeToggle" type="button" aria-pressed="false">◐ 深色模式</button>
+        <button class="btn primary" id="rerunTop" type="button">↻ 重新演练</button>
+      </div>
+    </header>
+
+    <section class="card control-panel" aria-label="演练参数">
+      <div class="control-grid">
+        <div class="control">
+          <label for="countRange">挂起操作数 <output id="countValue">168</output></label>
+          <input id="countRange" type="range" min="48" max="240" step="12" value="168" />
+        </div>
+        <div class="control">
+          <label for="loadRange">维护结束时负载 <output id="loadValue">72%</output></label>
+          <input id="loadRange" type="range" min="45" max="92" step="1" value="72" />
+        </div>
+        <div class="control">
+          <label for="ceilingRange">受控负载红线 <output id="ceilingValue">80%</output></label>
+          <input id="ceilingRange" type="range" min="65" max="90" step="1" value="80" />
+        </div>
+        <div class="control">
+          <label for="capacityRange">后端处理容量 <output id="capacityValue">48 点/分</output></label>
+          <input id="capacityRange" type="range" min="30" max="72" step="2" value="48" />
+        </div>
+        <div class="control">
+          <label for="speedSelect">回放速度</label>
+          <select id="speedSelect">
+            <option value="0.5">0.5×（约 40 秒）</option>
+            <option value="1" selected>1×（约 20 秒）</option>
+            <option value="2">2×（约 10 秒）</option>
+            <option value="4">4×（约 5 秒）</option>
+          </select>
+        </div>
+        <label class="toggle-control"><input id="expiredRejectToggle" type="checkbox" checked />允许拒绝过期的可取消操作</label>
+        <label class="toggle-control"><input id="loadRejectToggle" type="checkbox" checked />高负载时弃保低价值可取消请求</label>
+        <div class="control-actions">
+          <button class="btn primary" id="runBtn" type="button">▶ 开始演练</button>
+          <button class="btn" id="newScenarioBtn" type="button">换一批场景</button>
+        </div>
+      </div>
+      <p class="control-note">参数修改后点击“开始演练”重算；所有结果均由浏览器内确定性引擎生成，不访问真实生产接口。</p>
+    </section>
+
+    <section class="kpi-grid" id="kpiGrid" aria-label="关键结果"></section>
+
+    <section class="conclusion-card" id="conclusionCard" aria-live="polite"></section>
+
+    <main class="dashboard-grid">
+      <article class="card col-8">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">后端积压对照</h2>
+            <p class="card-subtitle">已进入后端但未完成确认的请求数；受控臂不把“控制器暂存/延后”计入后端积压。</p>
+          </div>
+          <div class="legend" aria-label="积压图图例">
+            <span class="legend-item"><i class="legend-key" style="background:var(--blue)"></i>受控补放</span>
+            <span class="legend-item"><i class="legend-key" style="background:var(--orange)"></i>立即全量放行</span>
+          </div>
+        </div>
+        <div id="backlogChart" class="chart-wrap" aria-live="polite"></div>
+        <details class="chart-data-details">
+          <summary>查看积压数据</summary>
+          <div class="mini-table-wrap"><table class="data-table" id="backlogTable"></table></div>
+        </details>
+      </article>
+
+      <article class="card col-4">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">当场收益与牺牲面</h2>
+            <p class="card-subtitle">单位：万元业务价值；重复交易金额另计。</p>
+          </div>
+        </div>
+        <div id="benefitPanel"></div>
+        <div class="value-bar-block">
+          <div class="value-bar-title"><span>受控补放结局价值</span><strong id="controlledTotalValue"></strong></div>
+          <div class="segmented-bar" id="controlledValueBar" role="img" aria-label="受控补放价值构成"></div>
+        </div>
+        <div class="value-bar-block">
+          <div class="value-bar-title"><span>立即全量结局价值</span><strong id="floodTotalValue"></strong></div>
+          <div class="segmented-bar" id="floodValueBar" role="img" aria-label="全量放行价值构成"></div>
+          <div class="value-legend" id="valueLegend"></div>
+        </div>
+        <div>
+          <div class="value-bar-title"><span>全量放行中价值最高的过载牺牲请求</span></div>
+          <div class="sacrifice-list" id="sacrificeList"></div>
+        </div>
+      </article>
+
+      <article class="card col-8">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">后端负载指数与红线</h2>
+            <p class="card-subtitle">100% 为安全负载预算；全量臂把所有在途调用的负载点一次压入，受控臂维持在红线附近。</p>
+          </div>
+          <div class="legend" aria-label="负载图图例">
+            <span class="legend-item"><i class="legend-key" style="background:var(--blue)"></i>受控负载</span>
+            <span class="legend-item"><i class="legend-key" style="background:var(--orange)"></i>全量负载</span>
+            <span class="legend-item"><i class="legend-key dashed" style="border-color:var(--warning)"></i>受控红线</span>
+            <span class="legend-item"><i class="legend-key dashed" style="border-color:var(--critical)"></i>容量饱和</span>
+          </div>
+        </div>
+        <div id="loadChart" class="chart-wrap" aria-live="polite"></div>
+        <details class="chart-data-details">
+          <summary>查看负载数据</summary>
+          <div class="mini-table-wrap"><table class="data-table" id="loadTable"></table></div>
+        </details>
+      </article>
+
+      <article class="card col-4">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">回放时间线</h2>
+            <p class="card-subtitle">拖动游标或播放，查看核对、准入、完成和过载丢弃事件。</p>
+          </div>
+        </div>
+        <div class="playback">
+          <div class="playback-row">
+            <button class="btn small primary" id="playPauseBtn" type="button">▶ 播放</button>
+            <span class="time-readout" id="timeReadout">T+00:00</span>
+            <input id="timeRange" type="range" min="0" max="42" step="0.5" value="0" aria-label="回放时间" />
+          </div>
+          <div class="playback-stats">
+            <div class="playback-stat"><div class="n" id="timeControlledBacklog">0</div><div class="l">受控积压</div></div>
+            <div class="playback-stat"><div class="n" id="timeFloodBacklog">168</div><div class="l">全量积压</div></div>
+            <div class="playback-stat"><div class="n" id="timeEvents">0</div><div class="l">已发生事件</div></div>
+          </div>
+          <div class="event-log" id="eventLog" aria-live="polite"></div>
+        </div>
+      </article>
+
+      <article class="card col-12 table-card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">逐笔回放结果</h2>
+            <p class="card-subtitle">点击任意行展开判定理由、时间点和两臂差异；状态来自模拟后端账本与队列引擎。</p>
+          </div>
+        </div>
+        <div class="table-toolbar">
+          <div class="tabs" role="tablist" aria-label="请求筛选" id="resultTabs"></div>
+          <div class="table-tools">
+            <label class="sr-only" for="searchInput">搜索请求</label>
+            <input id="searchInput" type="search" placeholder="搜索 ID、类型、系统…" />
+            <label class="sr-only" for="sortSelect">排序</label>
+            <select id="sortSelect">
+              <option value="priority">按演练优先级</option>
+              <option value="deadline">按截止时间</option>
+              <option value="value-desc">按业务价值从高到低</option>
+              <option value="value-asc">按业务价值从低到高</option>
+              <option value="cost-desc">按负载成本从高到低</option>
+            </select>
+          </div>
+        </div>
+        <div class="table-scroll">
+          <table class="ops-table">
+            <thead>
+              <tr>
+                <th>请求</th>
+                <th>业务类型 / 系统</th>
+                <th>业务截止</th>
+                <th class="num">价值</th>
+                <th>可取消 / 幂等</th>
+                <th>维护前核对</th>
+                <th>受控补放真实结果</th>
+                <th>立即全量对照</th>
+              </tr>
+            </thead>
+            <tbody id="opsTableBody"></tbody>
+          </table>
+          <div class="empty-state" id="emptyState" hidden>没有符合筛选条件的请求。</div>
+        </div>
+      </article>
+    </main>
+
+    <footer class="model-footer">
+      <strong>模型口径：</strong>
+      每笔操作有业务价值、截止时间、可取消性、幂等性和负载点；背景负载按指数恢复，有效处理速率随负载变化。
+      受控臂先完成只读状态核对，再依据“截止时间紧迫度 + 不可取消权重 + 业务价值”排序，并在负载红线和排空时间预算内准入；
+      过期且可取消的操作可拒绝，无法按期完成的低价值可取消操作可主动弃保，其余延后。
+      全量臂 T0 压入所有请求并采用 FIFO，已成功的未确认操作会产生幂等拦截或重复生效，排队超过技术 SLA 后记为过载牺牲。
+      这是用于演练决策的确定性仿真，不代表真实生产流量预测。
+    </footer>
+  </div>
+
+  <div id="chartTooltip" class="chart-tooltip" hidden></div>
+  <script src="./engine.js"></script>
+  <script src="./charts.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>
